@@ -20,7 +20,6 @@ import { ScreenReceiptOverlay } from "@/features/print/ScreenReceiptOverlay";
 import { FeedbackModal } from "@/features/feedback/FeedbackModal";
 import { UpdateBanner } from "@/features/updater/UpdateBanner";
 import { DevToolbar } from "@/features/dev/DevToolbar";
-import { DonationModal } from "@/features/donation/DonationModal";
 import { CashierSelectView } from "@/features/cashiers/CashierSelectView";
 import { createTransaction, deleteTableOrder, updateTableStatus, getSetting, listCashiers, generateLoyaltyQr } from "@/lib/tauri";
 import { useTablesStore } from "@/features/tables/store";
@@ -138,8 +137,9 @@ export default function App() {
     return <OnboardingView onDone={() => setOnboarding("done")} />;
   }
 
-  // Show cashier select until a cashier is identified
-  if (!cashier) {
+  // Sélection du caissier tant qu'il n'y a ni caissier ni session ouverte
+  // (sauf sur l'écran de fin de clôture, qui s'affiche session fermée).
+  if (!cashier || (!session && route !== "cloture")) {
     return <CashierSelectView onSelect={handleCashierSelected} />;
   }
 
@@ -240,7 +240,7 @@ export default function App() {
           case "caisse":     return <CaisseView onPay={openPayment} />;
           case "historique": return <HistoriqueView key={route} />;
           case "inventaire": return <InventaireView />;
-          case "cloture":    return <ClotureView onDone={returnToCaisse} />;
+          case "cloture":    return <ClotureView onDone={() => { setRoute("caisse"); returnToCaisse(); }} />;
           case "tables":     return <TableView onTablePay={openPaymentFromTable} />;
           case "parametres": return <SettingsView />;
         }
@@ -324,7 +324,6 @@ export default function App() {
       <PrintArea />
       <ScreenReceiptOverlay />
       <FeedbackModal />
-      <DonationModal />
       <UpdateBanner />
       {whatsNew && onboarding === "done" && (
         <WhatsNewModal version={whatsNew} onClose={() => setWhatsNew(null)} />

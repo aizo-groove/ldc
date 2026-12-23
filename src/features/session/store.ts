@@ -15,7 +15,7 @@ interface SessionStore {
   /** Ouvre une nouvelle session pour le caissier donné. */
   openForCashier: (cashier: Cashier, openingFloat?: number) => Promise<void>;
 
-  /** Clôture la session courante. */
+  /** Clôture la session courante. Garde le caissier : l'écran de fin de clôture reste affiché jusqu'à `reset()`. */
   close: () => Promise<Session>;
 
   /** Change de caissier sans fermer la session. */
@@ -63,7 +63,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     const { session } = get();
     if (!session) throw new Error("Aucune session active");
     const closed = await apiCloseSession(session.id);
-    set({ session: null, cashier: null });
+    set({ session: null });
     return closed;
   },
 
