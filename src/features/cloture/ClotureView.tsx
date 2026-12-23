@@ -5,6 +5,7 @@ import { useSessionStore } from "@/features/session/store";
 import { getRapportX } from "@/lib/tauri";
 import type { RapportX } from "@/types/session";
 import { usePrintStore } from "@/features/print/store";
+import { DonationCard, recordClosure } from "@/features/donation/DonationCard";
 
 interface ClotureViewProps {
   onDone: () => void;
@@ -87,6 +88,7 @@ export function ClotureView({ onDone }: ClotureViewProps) {
   const [rapport, setRapport] = useState<RapportX | null>(null);
   const [isClosing, setIsClosing] = useState(false);
   const [closed, setClosed] = useState(false);
+  const [closureNo, setClosureNo] = useState(0);
 
   // Fonds de caisse d'ouverture (stocké sur la session)
   const openingFloat = session?.opening_float ?? 0;
@@ -119,6 +121,7 @@ export function ClotureView({ onDone }: ClotureViewProps) {
     setIsClosing(true);
     try {
       await closeSession();
+      setClosureNo(recordClosure());
       setClosed(true);
     } catch (e) {
       console.error("close_session failed:", e);
@@ -162,6 +165,8 @@ export function ClotureView({ onDone }: ClotureViewProps) {
               <Printer size={14} /> Imprimer
             </button>
           </div>
+
+          <DonationCard closureNo={closureNo} />
 
           {/* Key figures */}
           <div className="grid grid-cols-3 gap-4">
@@ -212,7 +217,7 @@ export function ClotureView({ onDone }: ClotureViewProps) {
 
           {/* Close button */}
           <button
-            onClick={onDone}
+            onClick={() => { useSessionStore.getState().reset(); onDone(); }}
             className="w-full flex items-center justify-center gap-3 py-4 rounded-2xl bg-surface-container-high text-on-surface font-black text-sm uppercase tracking-widest hover:bg-surface-bright active:scale-[0.98] transition-all"
           >
             <LogOut size={18} />

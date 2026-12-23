@@ -1184,7 +1184,8 @@ export function SettingsView() {
               <section>
                 <h2 className="text-[11px] font-black text-outline uppercase tracking-widest mb-2">Soutenir le projet</h2>
                 <p className="text-sm text-outline mb-4">
-                  LDC est gratuit et open-source. Si vous l'utilisez au quotidien, un café est toujours apprécié ☕
+                  LDC est gratuit, sans publicité ni abonnement. Les dons servent d'abord à faire signer
+                  l'application par Apple et Microsoft (environ 200 € par an), pour supprimer l'alerte à l'installation.
                 </p>
                 <a
                   href="https://ko-fi.com/aizogroove"
@@ -1193,7 +1194,7 @@ export function SettingsView() {
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#FF5E5B] text-white text-xs font-black uppercase tracking-widest hover:opacity-90 active:scale-95 transition-all"
                 >
                   <Heart size={15} />
-                  Offrir un café sur Ko-fi
+                  Soutenir sur Ko-fi
                 </a>
               </section>
 
