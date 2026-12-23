@@ -6,7 +6,7 @@
 
 Logiciel de caisse gratuit et libre pour les petits commerces français : cafés, restaurants, commerces de proximité. Application de bureau (macOS, Windows) qui fonctionne **entièrement hors ligne**, avec les données stockées localement chez le commerçant.
 
-**[Essayer la démo en ligne](https://ldc-rust.vercel.app)** · **[Télécharger](https://github.com/aizo-groove/ldc/releases/latest)** · [Site du projet](https://ldc-web.vercel.app)
+**[Essayer la démo en ligne](https://ldc-rust.vercel.app)** · **[Télécharger](https://github.com/aizo-groove/ldc/releases/latest)** ([guide d'installation](docs/INSTALLATION.md)) · [Site du projet](https://ldc-web.vercel.app)
 
 ![Écran de vente](docs/images/01-vente.png)
 
@@ -113,6 +113,7 @@ cd .. && npx tsc --noEmit
 
 ## Documentation
 
+- [Installation](docs/INSTALLATION.md)
 - [Guide utilisateur](docs/GUIDE_UTILISATEUR.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Modèle d'attestation](docs/ATTESTATION_NF525.md)
