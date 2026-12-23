@@ -9,6 +9,7 @@ import type { Printer as PrinterModel } from "@/types/printer";
 import { printerHasRole } from "@/types/printer";
 import { openCustomerDisplayWindow, emitDisplay } from "@/features/customer-display/window";
 import { useLoyaltyStore } from "@/features/loyalty/store";
+import { FEATURES } from "@/lib/features";
 
 type Format = "escpos" | "screen" | "pdf" | "json";
 
@@ -23,7 +24,7 @@ export function PrintModal() {
   useEffect(() => {
     if (job) {
       listPrinters().then(setPrinters).catch(() => setPrinters([]));
-      useLoyaltyStore.getState().load();
+      if (FEATURES.fido) useLoyaltyStore.getState().load();
       setStatus("idle");
       setError(null);
     }
@@ -99,7 +100,7 @@ export function PrintModal() {
   };
 
   // Pas de QR fidélité sur une réédition : il permettrait de créditer deux fois.
-  const showFidoQrButton = job.type === "receipt" && !isDuplicata(job);
+  const showFidoQrButton = FEATURES.fido && job.type === "receipt" && !isDuplicata(job);
 
   const busy   = status === "printing";
   const showActions = status === "idle" || status === "error";

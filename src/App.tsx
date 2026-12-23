@@ -25,6 +25,7 @@ import { CashierSelectView } from "@/features/cashiers/CashierSelectView";
 import { createTransaction, deleteTableOrder, updateTableStatus, getSetting, listCashiers, generateLoyaltyQr } from "@/lib/tauri";
 import { useTablesStore } from "@/features/tables/store";
 import { useLoyaltyStore } from "@/features/loyalty/store";
+import { FEATURES } from "@/lib/features";
 import { OnboardingView } from "@/features/onboarding/OnboardingView";
 import type { PaymentInput, TransactionFull, PersonGroup } from "@/types/transaction";
 import type { Cashier } from "@/types/cashier";
@@ -114,7 +115,7 @@ export default function App() {
   useEffect(() => {
     initSession();
     initSettings();
-    useLoyaltyStore.getState().load();
+    if (FEATURES.fido) useLoyaltyStore.getState().load();
     getSetting("customer_display_enabled").then((v) => {
       if (v === "true") openCustomerDisplayWindow().catch(() => {});
     });
@@ -202,7 +203,7 @@ export default function App() {
 
       // Generate Fido QR — best-effort, never blocks the flow
       const taxCents = result.transaction.total_ttc - result.transaction.total_ht;
-      const qrResult = await generateLoyaltyQr(
+      const qrResult = !FEATURES.fido ? null : await generateLoyaltyQr(
         result.transaction.id,
         result.transaction.total_ttc,
         taxCents,

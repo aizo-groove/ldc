@@ -8,6 +8,7 @@ import { usePrintStore } from "@/features/print/store";
 import { useLoyaltyStore } from "@/features/loyalty/store";
 import { RctScanModal } from "@/features/loyalty/RctScanModal";
 import { FidoQrBlock } from "@/features/loyalty/FidoQrBlock";
+import { FEATURES } from "@/lib/features";
 
 // ── Constants ─────────────────────────────────────────────────
 
@@ -73,7 +74,7 @@ export function ConfirmationView({
 }: ConfirmationViewProps) {
   const { transaction: tx, lines, payments } = transaction;
   const triggerPrint  = usePrintStore((s) => s.trigger);
-  const fidoEnabled   = useLoyaltyStore((s) => s.config?.fido_enabled ?? false);
+  const fidoEnabled   = useLoyaltyStore((s) => FEATURES.fido && (s.config?.fido_enabled ?? false));
   const [rctOpen, setRctOpen] = useState(false);
 
   const [remainingMs, setRemainingMs] = useState(COUNTDOWN_MS);
