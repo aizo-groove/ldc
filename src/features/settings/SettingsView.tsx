@@ -12,6 +12,7 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { useTutorialStore } from "@/features/tutorial/store";
 import { PrinterManager } from "./components/PrinterManager";
 import { IntegrationsSettings } from "./components/IntegrationsSettings";
+import { FEATURES } from "@/lib/features";
 
 interface ProfileOption {
   id: BusinessProfile;
@@ -1018,13 +1019,16 @@ de l'établissement identifié ci-dessus, atteste que :</p>
 
 type SettingsTab = "etablissement" | "materiel" | "fidelite" | "conformite" | "apropos";
 
-const TABS: { id: SettingsTab; label: string; icon?: React.ReactNode }[] = [
+const ALL_TABS: { id: SettingsTab; label: string; icon?: React.ReactNode }[] = [
   { id: "etablissement", label: "Établissement" },
   { id: "materiel",      label: "Matériel" },
   { id: "fidelite",      label: "Intégrations" },
   { id: "conformite",    label: "Conformité NF525" },
   { id: "apropos",       label: "À propos" },
 ];
+
+// Sans Fido, l'onglet Intégrations ne contiendrait que des cartes « Bientôt ».
+const TABS = ALL_TABS.filter((t) => t.id !== "fidelite" || FEATURES.fido);
 
 export function SettingsView() {
   const [tab, setTab] = useState<SettingsTab>("etablissement");
@@ -1153,7 +1157,7 @@ export function SettingsView() {
 
           {tab === "materiel" && <DevicesSection />}
 
-          {tab === "fidelite" && <IntegrationsSettings />}
+          {tab === "fidelite" && FEATURES.fido && <IntegrationsSettings />}
 
           {tab === "conformite" && <ComplianceSection />}
 
