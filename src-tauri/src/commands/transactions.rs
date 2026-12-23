@@ -3,6 +3,7 @@ use crate::db::models::transaction::{
 };
 use crate::nf525::chain::hash_transaction;
 use crate::AppState;
+use sqlx::SqlitePool;
 use tauri::State;
 
 #[tauri::command]
@@ -15,7 +16,32 @@ pub async fn create_transaction(
     discount_ttc: i64,
     ref_transaction_id: Option<String>,
 ) -> Result<TransactionFull, String> {
-    let pool = state.db.as_ref();
+    record_transaction(
+        state.db.as_ref(),
+        &session_id,
+        &transaction_type,
+        &lines,
+        &payments,
+        discount_ttc,
+        ref_transaction_id.as_deref(),
+    )
+    .await
+}
+
+/// Enregistre une transaction NF525 (lignes, paiements, stock, journal).
+///
+/// Tout se fait dans une seule transaction SQL : en cas d'erreur, rien n'est
+/// écrit, ni maillon de chaîne orphelin ni stock décrémenté à moitié.
+pub async fn record_transaction(
+    pool: &SqlitePool,
+    session_id: &str,
+    transaction_type: &str,
+    lines: &[CartLineInput],
+    payments: &[PaymentInput],
+    discount_ttc: i64,
+    ref_transaction_id: Option<&str>,
+) -> Result<TransactionFull, String> {
+    let err = |e: sqlx::Error| e.to_string();
 
     // -- Calcul des totaux --
     let total_ht: i64 = lines
@@ -32,25 +58,65 @@ pub async fn create_transaction(
 
     let total_tva = total_ttc - total_ht;
 
-    // -- Séquence NF525 --
-    let sequence_no: i64 =
-        sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM transactions")
-            .fetch_one(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+    let mut tx = pool.begin().await.map_err(err)?;
 
-    let previous_hash: Option<String> = sqlx::query_scalar::<_, String>(
-        "SELECT hash FROM transactions ORDER BY sequence_no DESC LIMIT 1",
+    // -- Session ouverte --
+    // Écriture sans effet : prend le verrou d'écriture SQLite dès le départ,
+    // ce qui sérialise la séquence et empêche une clôture Z concurrente.
+    let open = sqlx::query("UPDATE sessions SET status = status WHERE id = ? AND status = 'OPEN'")
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(err)?;
+    if open.rows_affected() != 1 {
+        return Err("La caisse n'est pas ouverte : ouvrez une session avant d'encaisser.".into());
+    }
+
+    // -- Vérification des stocks, avant toute écriture fiscale --
+    if transaction_type == "VENTE" {
+        let mut demande: Vec<(&str, &str, i64)> = Vec::new();
+        for line in lines {
+            if let Some(pid) = line.product_id.as_deref() {
+                match demande.iter_mut().find(|(id, _, _)| *id == pid) {
+                    Some(entry) => entry.2 += line.quantity,
+                    None => demande.push((pid, &line.product_name, line.quantity)),
+                }
+            }
+        }
+        for (pid, name, qty) in demande {
+            let row: Option<(i64, Option<i64>)> =
+                sqlx::query_as("SELECT track_stock, stock_qty FROM products WHERE id = ?")
+                    .bind(pid)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(err)?;
+            if let Some((1, stock)) = row {
+                let available = stock.unwrap_or(0);
+                if available < qty {
+                    return Err(format!(
+                        "Stock insuffisant pour « {} » : {} disponible(s), {} demandé(s).",
+                        name, available, qty
+                    ));
+                }
+            }
+        }
+    }
+
+    // -- Séquence NF525 --
+    let (sequence_no, previous_hash): (i64, Option<String>) = sqlx::query_as(
+        "SELECT COALESCE(MAX(sequence_no), 0) + 1,
+                (SELECT hash FROM transactions ORDER BY sequence_no DESC LIMIT 1)
+         FROM transactions",
     )
-    .fetch_optional(pool)
+    .fetch_one(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(err)?;
 
     let created_at = chrono::Utc::now()
         .format("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string();
     let prev = previous_hash.as_deref().unwrap_or("GENESIS");
-    let hash = hash_transaction(sequence_no, &transaction_type, total_ttc, &created_at, prev);
+    let hash = hash_transaction(sequence_no, transaction_type, total_ttc, &created_at, prev);
 
     // -- Insertion transaction --
     let tx_id = uuid::Uuid::new_v4().to_string();
@@ -62,10 +128,10 @@ pub async fn create_transaction(
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
     )
     .bind(&tx_id)
-    .bind(&session_id)
+    .bind(session_id)
     .bind(sequence_no)
-    .bind(&transaction_type)
-    .bind(&ref_transaction_id)
+    .bind(transaction_type)
+    .bind(ref_transaction_id)
     .bind(total_ht)
     .bind(total_tva)
     .bind(total_ttc)
@@ -73,33 +139,9 @@ pub async fn create_transaction(
     .bind(&previous_hash)
     .bind(&hash)
     .bind(&created_at)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?;
-
-    // -- Vérification des stocks avant insertion --
-    if transaction_type == "VENTE" {
-        for line in &lines {
-            if let Some(ref product_id) = line.product_id {
-                let row: Option<(i64, Option<i64>)> =
-                    sqlx::query_as("SELECT track_stock, stock_qty FROM products WHERE id = ?")
-                        .bind(product_id)
-                        .fetch_optional(pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-
-                if let Some((1, stock)) = row {
-                    let available = stock.unwrap_or(0);
-                    if available < line.quantity {
-                        return Err(format!(
-                            "Stock insuffisant pour « {} » : {} disponible(s), {} demandé(s).",
-                            line.product_name, available, line.quantity
-                        ));
-                    }
-                }
-            }
-        }
-    }
+    .map_err(err)?;
 
     // -- Insertion des lignes --
     let mut inserted_lines = Vec::new();
@@ -110,21 +152,17 @@ pub async fn create_transaction(
         let line_id = uuid::Uuid::new_v4().to_string();
         let line_no = (i + 1) as i64;
 
-        // Null out product_id if the product was deleted since the order was opened.
-        // product_name/sku are snapshotted so NF525 traceability is preserved.
+        // product_id à null si le produit a été supprimé depuis l'ouverture de la commande.
+        // product_name/sku sont figés : la traçabilité NF525 est conservée.
         let product_id: Option<String> = match &line.product_id {
             Some(pid) => {
                 let exists: bool =
                     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM products WHERE id = ?)")
                         .bind(pid)
-                        .fetch_one(pool)
+                        .fetch_one(&mut *tx)
                         .await
-                        .unwrap_or(false);
-                if exists {
-                    Some(pid.clone())
-                } else {
-                    None
-                }
+                        .map_err(err)?;
+                exists.then(|| pid.clone())
             }
             None => None,
         };
@@ -150,9 +188,9 @@ pub async fn create_transaction(
         .bind(line_total_ht)
         .bind(line_total_tva)
         .bind(line_total_ttc)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(err)?;
 
         inserted_lines.push(TransactionLine {
             id: line_id,
@@ -173,7 +211,7 @@ pub async fn create_transaction(
     }
 
     // -- Mise à jour du stock (produits avec track_stock = 1) --
-    for line in &lines {
+    for line in lines {
         if let Some(ref product_id) = line.product_id {
             let delta = if transaction_type == "AVOIR" {
                 line.quantity
@@ -186,15 +224,15 @@ pub async fn create_transaction(
             .bind(delta)
             .bind(&created_at)
             .bind(product_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(err)?;
         }
     }
 
     // -- Insertion des paiements --
     let mut inserted_payments = Vec::new();
-    for pay in &payments {
+    for pay in payments {
         let pay_id = uuid::Uuid::new_v4().to_string();
         let cash_change = pay.cash_given.map(|given| given - pay.amount);
 
@@ -210,9 +248,9 @@ pub async fn create_transaction(
         .bind(pay.cash_given)
         .bind(cash_change)
         .bind(&pay.reference)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(err)?;
 
         inserted_payments.push(Payment {
             id: pay_id,
@@ -238,17 +276,19 @@ pub async fn create_transaction(
     )
     .bind(&tx_id)
     .bind(sequence_no)
-    .bind(&transaction_type)
+    .bind(transaction_type)
     .bind(total_ttc)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(err)?;
 
     let transaction = sqlx::query_as::<_, Transaction>("SELECT * FROM transactions WHERE id = ?")
         .bind(&tx_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(err)?;
+
+    tx.commit().await.map_err(err)?;
 
     Ok(TransactionFull {
         transaction,
@@ -375,4 +415,134 @@ pub async fn create_duplicata(
     canal: String,
 ) -> Result<crate::nf525::duplicata::Duplicata, String> {
     crate::nf525::duplicata::emettre_duplicata(state.db.as_ref(), &transaction_id, &canal).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn test_pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sessions (id) VALUES ('s1')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO products (id, name, price_ttc, price_ht, tva_rate_id, track_stock, stock_qty)
+             VALUES ('p1', 'Croissant', 120, 109, (SELECT MIN(id) FROM tva_rates), 1, 3)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool
+    }
+
+    fn ligne(qty: i64) -> CartLineInput {
+        CartLineInput {
+            product_id: Some("p1".into()),
+            product_name: "Croissant".into(),
+            product_sku: None,
+            quantity: qty,
+            unit_price_ttc: 120,
+            unit_price_ht: 109,
+            tva_rate_pct: 1000,
+            discount_ttc: 0,
+        }
+    }
+
+    fn cb(amount: i64) -> Vec<PaymentInput> {
+        vec![PaymentInput {
+            method: "CB".into(),
+            amount,
+            cash_given: None,
+            reference: None,
+        }]
+    }
+
+    async fn vente(pool: &SqlitePool, lines: &[CartLineInput]) -> Result<TransactionFull, String> {
+        let total: i64 = lines.iter().map(|l| l.unit_price_ttc * l.quantity).sum();
+        record_transaction(pool, "s1", "VENTE", lines, &cb(total), 0, None).await
+    }
+
+    async fn compte(pool: &SqlitePool, table: &str) -> i64 {
+        sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn stock(pool: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT stock_qty FROM products WHERE id = 'p1'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn chaine(pool: &SqlitePool) -> Result<usize, i64> {
+        let rows: Vec<(i64, String, i64, String, Option<String>, String)> = sqlx::query_as(
+            "SELECT sequence_no, type, total_ttc, created_at, previous_hash, hash
+             FROM transactions ORDER BY sequence_no",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        crate::nf525::chain::verify_chain(&rows)
+    }
+
+    #[tokio::test]
+    async fn vente_enregistree_et_chainee() {
+        let pool = test_pool().await;
+        let t1 = vente(&pool, &[ligne(1)]).await.unwrap();
+        let t2 = vente(&pool, &[ligne(2)]).await.unwrap();
+
+        assert_eq!(t1.transaction.sequence_no, 1);
+        assert_eq!(t2.transaction.sequence_no, 2);
+        assert_eq!(t2.transaction.total_ttc, 240);
+        assert_eq!(stock(&pool).await, 0);
+        assert_eq!(compte(&pool, "payments").await, 2);
+        assert_eq!(chaine(&pool).await, Ok(2));
+    }
+
+    #[tokio::test]
+    async fn stock_insuffisant_n_ecrit_rien() {
+        let pool = test_pool().await;
+        vente(&pool, &[ligne(1)]).await.unwrap();
+
+        // 2 + 1 sur deux lignes du même produit : 3 demandés, 2 disponibles.
+        let err = vente(&pool, &[ligne(2), ligne(1)]).await.unwrap_err();
+        assert!(err.contains("Stock insuffisant"), "{err}");
+
+        assert_eq!(compte(&pool, "transactions").await, 1);
+        assert_eq!(compte(&pool, "transaction_lines").await, 1);
+        assert_eq!(stock(&pool).await, 2);
+        assert_eq!(chaine(&pool).await, Ok(1));
+    }
+
+    #[tokio::test]
+    async fn session_fermee_refusee() {
+        let pool = test_pool().await;
+        crate::nf525::cloture::cloturer_session(&pool, "s1")
+            .await
+            .unwrap();
+
+        let err = vente(&pool, &[ligne(1)]).await.unwrap_err();
+        assert!(err.contains("pas ouverte"), "{err}");
+
+        let err = record_transaction(&pool, "inconnue", "VENTE", &[ligne(1)], &cb(120), 0, None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("pas ouverte"), "{err}");
+
+        assert_eq!(compte(&pool, "transactions").await, 0);
+        assert_eq!(stock(&pool).await, 3);
+    }
 }
